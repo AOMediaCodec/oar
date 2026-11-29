@@ -18,8 +18,8 @@
 #include <vector>
 
 #include "obr/ambisonic_binaural_decoder/fft_manager.h"
-#include "obr/ambisonic_binaural_decoder/partitioned_fft_filter.h"
 #include "obr/audio_buffer/audio_buffer.h"
+#include "pffft.h"
 
 // This code is forked from Resonance Audio's `ambisonic_binaural_decoder.h`.
 namespace obr {
@@ -54,19 +54,58 @@ class AmbisonicBinauralDecoder {
   void ProcessAudioBuffer(const AudioBuffer& input, AudioBuffer* output);
 
  private:
-  // Manager for all FFT related functionality (not owned).
-  FftManager* const fft_manager_;
+  // The convolution is partitioned non-uniformly: the head of each filter runs
+  // at the buffer size, so the decoder adds no latency, and the tail runs in
+  // longer blocks that are transformed less often. A stage is one block size.
+  struct Stage {
+    Stage() = default;
+    Stage(const Stage&) = delete;
+    Stage& operator=(const Stage&) = delete;
+    ~Stage();
 
-  // Spherical Harmonic HRIR filter kernels.
-  std::vector<std::unique_ptr<PartitionedFftFilter>> sh_hrir_filters_L_,
-      sh_hrir_filters_R_;
+    // Frames consumed per transform; a multiple of `frames_per_buffer_`.
+    size_t block_size = 0;
+    size_t fft_size = 0;
+    size_t num_partitions = 0;
+    // Where this stage's result starts, in frames from the start of the buffer
+    // being processed when the stage runs.
+    size_t output_offset = 0;
+    // Frames of the current block gathered so far.
+    size_t num_frames_gathered = 0;
+    // Slot in `input_spectra` holding the newest block.
+    size_t front = 0;
+    float inverse_fft_scale = 0.0f;
+    PFFFT_Setup* fft = nullptr;
+    // Zero-padded time-domain block being gathered, one channel per input.
+    AudioBuffer input_block;
+    // The last `num_partitions` input spectra of each input channel, at
+    // `channel * num_partitions + slot`.
+    AudioBuffer input_spectra;
+    // Filter partition spectra, at `channel * num_partitions + partition`.
+    AudioBuffer kernels_L, kernels_R;
+  };
 
-  // Frequency domain representation of the input signal.
-  PartitionedFftFilter::FreqDomainBuffer freq_input_;
+  void AddStage(const AudioBuffer& sh_hrirs_L, const AudioBuffer& sh_hrirs_R,
+                size_t block_size, size_t first_tap, size_t num_partitions);
+  void RunStage(Stage* stage);
+  void AccumulateOutput(size_t ear, size_t offset, const float* source,
+                        size_t num_frames);
 
-  // Temporary audio buffer to store the convolution output for asymmetric or
-  // symmetric spherical harmonic HRIR.
-  AudioBuffer filtered_input_;
+  const size_t frames_per_buffer_;
+  const size_t num_channels_;
+
+  std::vector<std::unique_ptr<Stage>> stages_;
+
+  // Frequency-domain sum over all channels and partitions, one channel per ear.
+  AudioBuffer accumulator_;
+  // Inverse transform of `accumulator_`, and the transforms' work area.
+  AudioBuffer time_scratch_;
+
+  // Rendered frames not yet returned, one ring per ear. Its size is a power of
+  // two, and `output_read_` is the frame the next buffer starts at.
+  AudioBuffer output_ring_;
+  size_t output_ring_mask_ = 0;
+  size_t output_read_ = 0;
 };
 
 }  // namespace obr
