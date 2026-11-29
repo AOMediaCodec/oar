@@ -10,10 +10,10 @@ cc_library(
     hdrs = ["ambisonic_binaural_decoder.h"],
     deps = [
         ":fft_manager",
-        ":partitioned_fft_filter",
         "//obr/audio_buffer",
         "//obr/common",
         "@abseil-cpp//absl/log:absl_check",
+        "@pffft",
     ],
 )
 

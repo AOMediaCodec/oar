@@ -8,6 +8,7 @@ cc_test(
     deps = [
         "//obr/ambisonic_binaural_decoder",
         "//obr/ambisonic_binaural_decoder:fft_manager",
+        "//obr/ambisonic_binaural_decoder:partitioned_fft_filter",
         "//obr/audio_buffer",
         "//obr/common",
         "@abseil-cpp//absl/log:absl_check",
