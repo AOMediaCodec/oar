@@ -3,8 +3,8 @@ load("@bazel_tools//tools/build_defs/repo:git.bzl", "new_git_repository")
 def _pffft_ext_impl(mctx):
     new_git_repository(
         name = "pffft",
-        remote = "https://bitbucket.org/jpommier/pffft.git",
-        commit = "0aec0327a6912e1a0ec5326eef737c2ce19bc836",
+        remote = "https://github.com/marton78/pffft.git",
+        commit = "a95e1a378bc4ff6564f13697f5bd7e83051b1d6d",
         # Repository-qualified on purpose: a bare `//third_party:pffft.BUILD`
         # resolves against the main repository rather than against the module
         # this file belongs to, so it breaks as soon as obr is consumed as a
