@@ -83,17 +83,25 @@ target_compile_definitions(pffft
 # it at run time on a CPU that has those features and runs the SSE baseline
 # on one that does not. This follows "Building by hand" in PFFFT's README.
 # CMAKE_OSX_ARCHITECTURES can name an architecture other than the host's, so
-# a build that sets it keeps the baseline alone.
+# a build that sets it keeps the baseline alone. So does a build whose
+# compiler flags enable AVX2 for every source: the variant would add nothing.
 if (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64)$"
         AND NOT CMAKE_OSX_ARCHITECTURES)
     include(CheckCCompilerFlag)
+    include(CheckCSourceCompiles)
     if (MSVC)
         set(PFFFT_X86_64_V3_FLAG /arch:AVX2)
     else ()
         set(PFFFT_X86_64_V3_FLAG -march=x86-64-v3)
     endif ()
     check_c_compiler_flag(${PFFFT_X86_64_V3_FLAG} PFFFT_HAS_X86_64_V3_FLAG)
-    if (PFFFT_HAS_X86_64_V3_FLAG)
+    check_c_source_compiles("
+#ifdef __AVX2__
+#error AVX2 is enabled without the flag
+#endif
+int main(void) { return 0; }
+" PFFFT_BASELINE_LACKS_AVX2)
+    if (PFFFT_HAS_X86_64_V3_FLAG AND PFFFT_BASELINE_LACKS_AVX2)
         target_sources(pffft PRIVATE
                 ${pffft_SOURCE_DIR}/src/pffft_dispatch.c
                 ${pffft_SOURCE_DIR}/src/variants/x86_64_v3_f32.c
