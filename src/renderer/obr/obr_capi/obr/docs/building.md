@@ -36,7 +36,7 @@ Bazel dependencies are managed through `MODULE.bazel` (Bzlmod). The project uses
 - [Abseil](https://abseil.io/) - C++ common libraries
 - [Eigen](https://eigen.tuxfamily.org/) - Linear algebra
 - [GoogleTest](https://google.github.io/googletest/) - Testing framework
-- [PFFFT](https://bitbucket.org/jpommier/pffft) - Fast FFT implementation
+- [PFFFT](https://github.com/marton78/pffft) - Fast FFT implementation
 - [audio-to-tactile](https://github.com/google/audio-to-tactile) - Audio utilities (for CLI)
 
 ## CMake Build
@@ -65,7 +65,7 @@ CMake uses `FetchContent` to automatically download dependencies:
 | GoogleTest | v1.17.0    | Testing framework |
 | Abseil     | 20250512.1 | C++ utilities     |
 | Eigen      | 3147391d   | Linear algebra    |
-| PFFFT      | 180c2d62   | Fast FFT          |
+| PFFFT      | a95e1a37   | Fast FFT          |
 
 All dependencies are fetched at configure time; no manual installation required.
 

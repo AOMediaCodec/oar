@@ -22,11 +22,11 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
 
-      # Configure clones the FetchContent dependencies (googletest and abseil
-      # from GitHub, Eigen from gitlab.com, pffft from bitbucket.org). Their
-      # sources, without .git, are cached per OS under a key that changes with
-      # the file that pins them; on a hit, Configure takes them from deps/ and
-      # downloads nothing.
+      # Configure clones the FetchContent dependencies (googletest, abseil and
+      # pffft from GitHub, Eigen from gitlab.com). Their sources, without
+      # .git, are cached per OS under a key that changes with the file that
+      # pins them; on a hit, Configure takes them from deps/ and downloads
+      # nothing.
       - name: Restore dependency sources
         id: deps
         uses: actions/cache/restore@v4
