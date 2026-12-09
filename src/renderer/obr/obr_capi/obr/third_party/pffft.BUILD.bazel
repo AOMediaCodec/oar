@@ -36,6 +36,9 @@ cc_library(
     ],
     defines = ["PFFFT_STATIC_DEFINE"],
     includes = ["include/pffft"],
+    # The two libraries share symbols with hidden visibility, which cannot be
+    # resolved between two shared objects.
+    linkstatic = True,
     local_defines = ["PFFFT_COMMON_NO_DOUBLE"] + select({
         "@platforms//cpu:x86_64": DISPATCH_DEFINES,
         "//conditions:default": [],
@@ -58,6 +61,7 @@ cc_library(
     }),
     defines = ["PFFFT_STATIC_DEFINE"],
     includes = ["include/pffft"],
+    linkstatic = True,
     local_defines = [
         "PFFFT_COMMON_NO_DOUBLE",
         "PFFFT_VARIANT_ID=x86_64_v3",
