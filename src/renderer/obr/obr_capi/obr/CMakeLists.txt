@@ -54,18 +54,71 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(eigen)
 
-# Fetch PFFFT.
+# Fetch PFFFT. SOURCE_SUBDIR names a directory without a CMakeLists.txt, so
+# the sources are downloaded and the repository's own build is not added.
 FetchContent_Declare(
         pffft
-        GIT_REPOSITORY https://bitbucket.org/jpommier/pffft.git
-        GIT_TAG 0aec0327a6912e1a0ec5326eef737c2ce19bc836
+        GIT_REPOSITORY https://github.com/marton78/pffft.git
+        GIT_TAG a95e1a378bc4ff6564f13697f5bd7e83051b1d6d
+        SOURCE_SUBDIR include
 )
 FetchContent_MakeAvailable(pffft)
 
-# Manually add PFFFT library.
+# Manually add PFFFT library: the single-precision transform, without the
+# double-precision one.
 add_library(pffft STATIC
-        ${pffft_SOURCE_DIR}/pffft.c
+        ${pffft_SOURCE_DIR}/src/pffft.c
+        ${pffft_SOURCE_DIR}/src/pffft_common.c
 )
+target_include_directories(pffft
+        PUBLIC ${pffft_SOURCE_DIR}/include/pffft
+        PRIVATE ${pffft_SOURCE_DIR}/src
+)
+target_compile_definitions(pffft
+        PUBLIC PFFFT_STATIC_DEFINE
+        PRIVATE PFFFT_COMMON_NO_DOUBLE
+)
+
+# On x86-64, also build PFFFT's x86-64-v3 variant (AVX2 and FMA). PFFFT picks
+# it at run time on a CPU that has those features and runs the SSE baseline
+# on one that does not. This follows "Building by hand" in PFFFT's README.
+# CMAKE_OSX_ARCHITECTURES can name an architecture other than the host's, so
+# a build that sets it keeps the baseline alone. So does a build whose
+# compiler flags enable AVX2 for every source: the variant would add nothing.
+if (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64)$"
+        AND NOT CMAKE_OSX_ARCHITECTURES)
+    include(CheckCCompilerFlag)
+    include(CheckCSourceCompiles)
+    if (MSVC)
+        set(PFFFT_X86_64_V3_FLAG /arch:AVX2)
+    else ()
+        set(PFFFT_X86_64_V3_FLAG -march=x86-64-v3)
+    endif ()
+    check_c_compiler_flag(${PFFFT_X86_64_V3_FLAG} PFFFT_HAS_X86_64_V3_FLAG)
+    check_c_source_compiles("
+#ifdef __AVX2__
+#error AVX2 is enabled without the flag
+#endif
+int main(void) { return 0; }
+" PFFFT_BASELINE_LACKS_AVX2)
+    if (PFFFT_HAS_X86_64_V3_FLAG AND PFFFT_BASELINE_LACKS_AVX2)
+        target_sources(pffft PRIVATE
+                ${pffft_SOURCE_DIR}/src/pffft_dispatch.c
+                ${pffft_SOURCE_DIR}/src/variants/x86_64_v3_f32.c
+        )
+        target_compile_definitions(pffft PRIVATE
+                PFFFT_DISPATCH
+                PFFFT_F32_VARIANT_1=x86_64_v3
+                PFFFT_REQUIRES_x86_64_v3=PF_X86_V3
+        )
+        set_source_files_properties(
+                ${pffft_SOURCE_DIR}/src/variants/x86_64_v3_f32.c
+                PROPERTIES
+                COMPILE_OPTIONS ${PFFFT_X86_64_V3_FLAG}
+                COMPILE_DEFINITIONS PFFFT_VARIANT_ID=x86_64_v3
+        )
+    endif ()
+endif ()
 
 # Manually list all source files.
 set(SourceFiles
@@ -184,7 +237,7 @@ target_include_directories(obr PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${eigen_SOURCE_DIR}
         ${absl_SOURCE_DIR}
-        ${pffft_SOURCE_DIR}
+        ${pffft_SOURCE_DIR}/include/pffft
 )
 
 # Link libraries.
