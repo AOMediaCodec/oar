@@ -12,12 +12,17 @@
 
 #include "obr/ambisonic_binaural_decoder/ambisonic_binaural_decoder.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "absl/log/absl_check.h"
 #include "gtest/gtest.h"
 #include "obr/ambisonic_binaural_decoder/fft_manager.h"
+#include "obr/ambisonic_binaural_decoder/partitioned_fft_filter.h"
 #include "obr/audio_buffer/audio_buffer.h"
 #include "obr/common/ambisonic_utils.h"
 #include "obr/common/constants.h"
@@ -193,6 +198,148 @@ TEST(AmbisonicBinauralDecoderTest, LongSizeFilterTest) {
     EXPECT_NEAR(kExpectedOutputRight[sample], output[1][sample], kEpsilonFloat);
   }
 }
+
+// Fills `buffer` with repeatable noise in [-1, 1), scaled by `gain` and, when
+// `decays` is set, by an envelope that falls across the buffer like a room
+// response does.
+void FillWithNoise(uint32_t seed, float gain, bool decays,
+                   AudioBuffer* buffer) {
+  uint32_t state = seed;
+  for (size_t channel = 0; channel < buffer->num_channels(); ++channel) {
+    for (size_t frame = 0; frame < buffer->num_frames(); ++frame) {
+      state = state * 1664525u + 1013904223u;
+      const float noise = static_cast<float>(state >> 8) / 8388608.0f - 1.0f;
+      const float envelope =
+          decays ? std::exp(-4.0f * static_cast<float>(frame) /
+                            static_cast<float>(buffer->num_frames()))
+                 : 1.0f;
+      (*buffer)[channel][frame] = noise * gain * envelope;
+    }
+  }
+}
+
+// Decodes with one uniformly partitioned filter per input channel per ear, each
+// transformed on its own. This is the plain form of the convolution that
+// `AmbisonicBinauralDecoder` must reproduce.
+class UniformlyPartitionedDecoder {
+ public:
+  UniformlyPartitionedDecoder(const AudioBuffer& sh_hrirs_L,
+                              const AudioBuffer& sh_hrirs_R,
+                              size_t frames_per_buffer, FftManager* fft_manager)
+      : fft_manager_(fft_manager),
+        freq_input_(kNumMonoChannels, fft_manager->GetFftSize()),
+        filtered_input_(kNumMonoChannels, frames_per_buffer) {
+    for (size_t channel = 0; channel < sh_hrirs_L.num_channels(); ++channel) {
+      filters_L_.emplace_back(new PartitionedFftFilter(
+          sh_hrirs_L.num_frames(), frames_per_buffer, fft_manager));
+      filters_L_.back()->SetTimeDomainKernel(sh_hrirs_L[channel]);
+      filters_R_.emplace_back(new PartitionedFftFilter(
+          sh_hrirs_R.num_frames(), frames_per_buffer, fft_manager));
+      filters_R_.back()->SetTimeDomainKernel(sh_hrirs_R[channel]);
+    }
+  }
+
+  void ProcessAudioBuffer(const AudioBuffer& input, AudioBuffer* output) {
+    output->Clear();
+    for (size_t channel = 0; channel < input.num_channels(); ++channel) {
+      fft_manager_->FreqFromTimeDomain(input[channel], &freq_input_[0]);
+      filters_L_[channel]->Filter(freq_input_[0]);
+      filters_L_[channel]->GetFilteredSignal(&filtered_input_[0]);
+      (*output)[0] += filtered_input_[0];
+      filters_R_[channel]->Filter(freq_input_[0]);
+      filters_R_[channel]->GetFilteredSignal(&filtered_input_[0]);
+      (*output)[1] += filtered_input_[0];
+    }
+  }
+
+ private:
+  FftManager* const fft_manager_;
+  std::vector<std::unique_ptr<PartitionedFftFilter>> filters_L_, filters_R_;
+  AudioBuffer freq_input_;
+  AudioBuffer filtered_input_;
+};
+
+struct ConvolutionCase {
+  size_t num_channels;
+  size_t filter_size;
+  size_t frames_per_buffer;
+};
+
+class AmbisonicBinauralDecoderConvolutionTest
+    : public ::testing::TestWithParam<ConvolutionCase> {};
+
+// Tests that the decoder renders the same audio as the plain form of the
+// convolution, buffer for buffer, so that its non-uniform partitioning neither
+// changes the result nor delays it. The cases cover each number of stages, a
+// filter that ends part-way through a partition, and buffer sizes that are not
+// powers of two.
+TEST_P(AmbisonicBinauralDecoderConvolutionTest,
+       MatchesUniformlyPartitionedConvolution) {
+  const ConvolutionCase& test_case = GetParam();
+  const size_t frames_per_buffer = test_case.frames_per_buffer;
+
+  AudioBuffer sh_hrirs_L(test_case.num_channels, test_case.filter_size);
+  AudioBuffer sh_hrirs_R(test_case.num_channels, test_case.filter_size);
+  FillWithNoise(1, 0.2f, true, &sh_hrirs_L);
+  FillWithNoise(2, 0.2f, true, &sh_hrirs_R);
+
+  FftManager fft_manager(frames_per_buffer);
+  UniformlyPartitionedDecoder reference(sh_hrirs_L, sh_hrirs_R,
+                                        frames_per_buffer, &fft_manager);
+  AmbisonicBinauralDecoder decoder(sh_hrirs_L, sh_hrirs_R, frames_per_buffer,
+                                   &fft_manager);
+
+  AudioBuffer input(test_case.num_channels, frames_per_buffer);
+  AudioBuffer expected(kNumStereoChannels, frames_per_buffer);
+  AudioBuffer output(kNumStereoChannels, frames_per_buffer);
+
+  // Long enough for the whole filter to be heard several times over, then
+  // silence for as long again, so that the tail is checked on its own.
+  const size_t num_filter_buffers =
+      (test_case.filter_size + frames_per_buffer - 1) / frames_per_buffer;
+  const size_t num_noise_buffers = 3 * num_filter_buffers + 5;
+  const size_t num_buffers = num_noise_buffers + num_filter_buffers + 5;
+  float peak = 0.0f;
+  float worst_difference = 0.0f;
+  for (size_t buffer = 0; buffer < num_buffers; ++buffer) {
+    if (buffer < num_noise_buffers) {
+      FillWithNoise(static_cast<uint32_t>(100 + buffer), 1.0f, false, &input);
+    } else {
+      input.Clear();
+    }
+    reference.ProcessAudioBuffer(input, &expected);
+    decoder.ProcessAudioBuffer(input, &output);
+    for (size_t ear = 0; ear < kNumStereoChannels; ++ear) {
+      for (size_t frame = 0; frame < frames_per_buffer; ++frame) {
+        peak = std::max(peak, std::abs(expected[ear][frame]));
+        worst_difference =
+            std::max(worst_difference,
+                     std::abs(expected[ear][frame] - output[ear][frame]));
+      }
+    }
+  }
+
+  // The two sum the same products in a different order, so they differ by
+  // rounding: about 1e-6 of the peak, measured.
+  EXPECT_GT(peak, 0.0f);
+  EXPECT_LT(worst_difference, 1e-5f * peak);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    FilterAndBufferSizes, AmbisonicBinauralDecoderConvolutionTest,
+    ::testing::Values(
+        // One stage: the filter is at most 8 buffers long.
+        ConvolutionCase{4, 1, 32}, ConvolutionCase{4, 256, 128},
+        ConvolutionCase{16, 256, 32}, ConvolutionCase{9, 300, 480},
+        // Two stages.
+        ConvolutionCase{4, 257, 32}, ConvolutionCase{16, 1000, 32},
+        ConvolutionCase{4, 1025, 128},
+        // Three stages: the filter is at least 32 buffers long.
+        ConvolutionCase{4, 1024, 32}, ConvolutionCase{16, 2048, 32},
+        ConvolutionCase{9, 2000, 32}, ConvolutionCase{4, 8192, 128},
+        // Buffer sizes that are not powers of two.
+        ConvolutionCase{4, 2000, 18}, ConvolutionCase{4, 4000, 100},
+        ConvolutionCase{4, 8192, 441}));
 
 }  // namespace
 
